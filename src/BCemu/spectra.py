@@ -50,6 +50,16 @@ class BaryonicCAMB:
         'camb' (default) uses CAMB's own non-Limber lensing integration fed
         P_dmb via ExternalNonLinearRatio — matches CAMB's native precision.
         'limber' uses a hand-rolled Limber integral (faster, less accurate).
+    k_extrap : {None, 1, 'fixed', 'same', 'extrapolate'}
+        Policy for S(k, z) outside the feedback model's k range. None/1
+        (default) sets S=1 there; note this makes S jump to 1 at the edge.
+        See ``_apply_k_extrap``.
+    z_extrap : {None, 1, 'fixed', 'same', 'extrapolate'}
+        Policy for S(k, z) outside the feedback model's z range. None/1
+        (default) sets S=1 there. 'fixed'/'same' holds S at the nearest
+        z edge. 'extrapolate' continues S-1 as a power law in (1+z) above
+        z_max when the deviation is shrinking with z, otherwise S=1; below
+        z_min it holds the edge value. See ``_apply_extrap``.
     lens_potential_accuracy : int, optional
         Passed to CAMB's ``set_for_lmax``. At the CAMB default of 1, C_L^kk
         under-converges badly near L=lmax (e.g. ~14% low at L=lmax=3000,
@@ -69,12 +79,13 @@ class BaryonicCAMB:
     )
     C_LIGHT = 2.99792458e5  # km/s
     _VALID_K_EXTRAP  = (None, 1, 'fixed', 'same', 'extrapolate')
+    _VALID_Z_EXTRAP  = (None, 1, 'fixed', 'same', 'extrapolate')
     _VALID_NL_MODEL  = ('mead2020', 'takahashi', 'halofit')
     _VALID_LENSING_METHOD = ('camb', 'limber')
 
     def __init__(self, cosmo_params=None, lmax=3000, kmax=50.0,
                  k_extrap=None, nl_model='mead2020', lensing_method='camb',
-                 lens_potential_accuracy=None):
+                 lens_potential_accuracy=None, z_extrap=None):
         if not HAS_CAMB:
             raise ImportError(
                 "camb is required for the spectra module. "
@@ -83,6 +94,10 @@ class BaryonicCAMB:
         if k_extrap not in self._VALID_K_EXTRAP:
             raise ValueError(
                 f"k_extrap must be one of {self._VALID_K_EXTRAP}, got {k_extrap!r}"
+            )
+        if z_extrap not in self._VALID_Z_EXTRAP:
+            raise ValueError(
+                f"z_extrap must be one of {self._VALID_Z_EXTRAP}, got {z_extrap!r}"
             )
         if nl_model not in self._VALID_NL_MODEL:
             raise ValueError(
@@ -106,6 +121,7 @@ class BaryonicCAMB:
         self.lmax    = lmax
         self.kmax    = kmax
         self.k_extrap = k_extrap
+        self.z_extrap = z_extrap
         self.nl_model = nl_model
         self.lensing_method = lensing_method
 
@@ -247,6 +263,57 @@ class BaryonicCAMB:
             if k_in.any():
                 Sk[:, k_in] = spline(z_vals, np.log(k_arr[k_in]), grid=True)
         return np.clip(Sk, 0.0, None)
+
+    def _apply_extrap(self, spline, z_arr, k_arr, z_min, z_max, k_min, k_max):
+        """
+        Evaluate a 2-D spline S(z, log k) applying both the k_extrap and the
+        z_extrap boundary policies. The k policy is applied first, so the
+        z policy acts on the k-extrapolated S at the z edges.
+
+        z_extrap=None / 1       : S=1 for z outside [z_min, z_max] (default)
+        z_extrap='fixed'/'same' : S at the nearest z edge
+        z_extrap='extrapolate'  :
+          z > z_max — S-1 continued as a power law in (1+z), with the slope
+                      measured at z_max, when |S-1| is shrinking with z.
+                      Otherwise (deviation growing, or changing sign) S=1,
+                      to avoid inventing feedback beyond the model's range.
+          z < z_min — S at z_min.
+        """
+        policy = self.z_extrap
+        Sk = np.ones((len(z_arr), len(k_arr)))
+
+        def _k(z_vals):
+            return self._apply_k_extrap(spline, np.atleast_1d(z_vals),
+                                        k_arr, k_min, k_max)
+
+        z_in = (z_arr >= z_min) & (z_arr <= z_max)
+        z_hi = z_arr > z_max
+        z_lo = z_arr < z_min
+        if z_in.any():
+            Sk[z_in] = _k(z_arr[z_in])
+
+        if policy in ('fixed', 'same'):
+            if z_hi.any():
+                Sk[z_hi] = _k(z_max)
+            if z_lo.any():
+                Sk[z_lo] = _k(z_min)
+        elif policy == 'extrapolate':
+            if z_hi.any():
+                lz = np.log1p(np.array([z_max - 0.03 * (1.0 + z_max), z_max]))
+                z_pts = np.maximum(np.expm1(lz), z_min)
+                lz = np.log1p(z_pts)
+                d0, d1 = _k(z_pts) - 1.0                            # (n_k,)
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    beta = (np.log(np.abs(d1)) - np.log(np.abs(d0))) / (lz[1] - lz[0])
+                decaying = (d0 * d1 > 0) & np.isfinite(beta) & (beta < 0)
+                dlz = np.log1p(z_arr[z_hi]) - lz[1]                 # (n_hi,) > 0
+                extrap = 1.0 + d1[np.newaxis, :] * np.exp(
+                    np.where(decaying, beta, 0.0)[np.newaxis, :] * dlz[:, np.newaxis])
+                Sk[z_hi] = np.where(decaying[np.newaxis, :],
+                                    np.clip(extrap, 0.0, None), 1.0)
+            if z_lo.any():
+                Sk[z_lo] = _k(z_min)
+        return Sk
 
     # ------------------------------------------------------------------
     # Public interface
@@ -490,6 +557,10 @@ class HMcodeCAMB(BaryonicCAMB):
     cosmo_params : dict, optional
     lmax : int
     kmax : float
+    z_extrap : ignored
+        Accepted for API consistency only. HMcode is evaluated on the full
+        non-linear CAMB grid (z <= 5); S=1 beyond it. The lensing integrals
+        use linear P(k) above that z, so they never query S there.
     """
 
     _CAMB_MODEL = {
@@ -500,7 +571,8 @@ class HMcodeCAMB(BaryonicCAMB):
     def __init__(self, cosmo_params=None, baryonic_feedback='mead2020',
                  logT_AGN=7.8, A_baryon=3.13, eta_baryon=0.603,
                  lmax=3000, kmax=50.0, k_extrap=None, nl_model='mead2020',
-                 lensing_method='camb', lens_potential_accuracy=None):
+                 lensing_method='camb', lens_potential_accuracy=None,
+                 z_extrap=None):
         if baryonic_feedback not in self._CAMB_MODEL:
             raise ValueError(
                 f"baryonic_feedback must be one of {list(self._CAMB_MODEL)}, "
@@ -513,7 +585,8 @@ class HMcodeCAMB(BaryonicCAMB):
         super().__init__(cosmo_params=cosmo_params, lmax=lmax, kmax=kmax,
                          k_extrap=k_extrap, nl_model=nl_model,
                          lensing_method=lensing_method,
-                         lens_potential_accuracy=lens_potential_accuracy)
+                         lens_potential_accuracy=lens_potential_accuracy,
+                         z_extrap=z_extrap)
         print(f"Building HMcode ({baryonic_feedback}) feedback grid...")
         self._setup_feedback_grid()
         print(f"HMcodeCAMB ({baryonic_feedback}) ready.")
@@ -626,12 +699,13 @@ class HydroSimCAMB(BaryonicCAMB):
 
     def __init__(self, sim_name, cosmo_params=None, lmax=3000, kmax=50.0,
                  k_extrap=None, nl_model='mead2020', lensing_method='camb',
-                 lens_potential_accuracy=None):
+                 lens_potential_accuracy=None, z_extrap=None):
         self.sim_name = sim_name
         super().__init__(cosmo_params=cosmo_params, lmax=lmax, kmax=kmax,
                          k_extrap=k_extrap, nl_model=nl_model,
                          lensing_method=lensing_method,
-                         lens_potential_accuracy=lens_potential_accuracy)
+                         lens_potential_accuracy=lens_potential_accuracy,
+                         z_extrap=z_extrap)
         print(f"  Loading BCemu data for {sim_name}...", end=' ', flush=True)
         self._setup_hydrosim_boost()
         print("done.")
@@ -669,18 +743,13 @@ class HydroSimCAMB(BaryonicCAMB):
         self._z_sim = z_sim
 
     def S(self, k, z_array):
-        """S(k,z) interpolated from simulation data. Returns 1 outside z range."""
+        """S(k,z) interpolated from simulation data. z_extrap sets S outside z range."""
         k_arr = np.atleast_1d(np.asarray(k, dtype=float))
         z_arr = np.atleast_1d(np.asarray(z_array, dtype=float))
-
-        Sk = np.ones((len(z_arr), len(k_arr)))
-        in_range = (z_arr >= self._z_sim[0]) & (z_arr <= self._z_sim[-1])
-        if in_range.any():
-            Sk[in_range] = self._apply_k_extrap(
-                self._spline_S_sim, z_arr[in_range],
-                k_arr, self._k_sim[0], self._k_sim[-1]
-            )
-        return Sk
+        return self._apply_extrap(
+            self._spline_S_sim, z_arr, k_arr,
+            self._z_sim[0], self._z_sim[-1], self._k_sim[0], self._k_sim[-1]
+        )
 
 
 class BCemuCAMB(BaryonicCAMB):
@@ -706,7 +775,7 @@ class BCemuCAMB(BaryonicCAMB):
     def __init__(self, bcm_params, baryonic_feedback='BCemu2025', q2=0.70,
                  cosmo_params=None, lmax=3000, kmax=50.0, k_extrap=None,
                  nl_model='mead2020', lensing_method='camb',
-                 lens_potential_accuracy=None):
+                 lens_potential_accuracy=None, z_extrap=None):
         _valid = ('BCemu2025', 'BCemu2021')
         if baryonic_feedback not in _valid:
             raise ValueError(
@@ -719,7 +788,8 @@ class BCemuCAMB(BaryonicCAMB):
         super().__init__(cosmo_params=cosmo_params, lmax=lmax, kmax=kmax,
                          k_extrap=k_extrap, nl_model=nl_model,
                          lensing_method=lensing_method,
-                         lens_potential_accuracy=lens_potential_accuracy)
+                         lens_potential_accuracy=lens_potential_accuracy,
+                         z_extrap=z_extrap)
         print(f"Building BCemu ({baryonic_feedback}) suppression grid...")
         self._setup_emu_boost()
         print(f"BCemuCAMB ({baryonic_feedback}) ready.")
@@ -736,8 +806,10 @@ class BCemuCAMB(BaryonicCAMB):
 
             z_min_emu = float(emu.z_grid[0])
             z_max_emu = float(emu.z_grid[-1])
-            mask = (self._z_nl >= z_min_emu) & (self._z_nl <= z_max_emu)
-            z_valid = self._z_nl[mask]
+            # Spline nodes: CAMB z grid inside the emulator range plus the
+            # emulator's own edges, so S covers the full [z_min, z_max].
+            mask = (self._z_nl > z_min_emu) & (self._z_nl < z_max_emu)
+            z_valid = np.concatenate([[z_min_emu], self._z_nl[mask], [z_max_emu]])
 
             # get_boost returns (k [h/Mpc], S(k))
             k_hMpc, S0 = emu.get_boost(self.bcm_params, float(z_valid[0]), self.q2)
@@ -757,9 +829,9 @@ class BCemuCAMB(BaryonicCAMB):
             emu = self._emu_instance
 
             # BCemu2021 is trained at z in {0, 0.5, 1, 1.5, 2}; k in h/Mpc
-            z_max_emu = 2.0
-            mask = self._z_nl <= z_max_emu
-            z_valid = self._z_nl[mask]
+            z_min_emu, z_max_emu = 0.0, 2.0
+            mask = (self._z_nl > z_min_emu) & (self._z_nl < z_max_emu)
+            z_valid = np.concatenate([[z_min_emu], self._z_nl[mask], [z_max_emu]])
 
             k_hMpc  = np.geomspace(0.1, 35.0, 200)
             k_mpc   = k_hMpc * h
@@ -791,15 +863,10 @@ class BCemuCAMB(BaryonicCAMB):
         self._setup_emu_boost()
 
     def S(self, k, z_array):
-        """S(k,z) from BCemu emulator. Returns 1 outside emulator z range."""
+        """S(k,z) from BCemu emulator. z_extrap sets S outside emulator z range."""
         k_arr = np.atleast_1d(np.asarray(k, dtype=float))
         z_arr = np.atleast_1d(np.asarray(z_array, dtype=float))
-
-        Sk = np.ones((len(z_arr), len(k_arr)))
-        in_range = (z_arr >= self._z_emu[0]) & (z_arr <= self._z_emu[-1])
-        if in_range.any():
-            Sk[in_range] = self._apply_k_extrap(
-                self._spline_S_emu, z_arr[in_range],
-                k_arr, self._k_emu[0], self._k_emu[-1]
-            )
-        return Sk
+        return self._apply_extrap(
+            self._spline_S_emu, z_arr, k_arr,
+            self._z_emu[0], self._z_emu[-1], self._k_emu[0], self._k_emu[-1]
+        )

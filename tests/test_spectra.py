@@ -110,14 +110,14 @@ class TestHMcodeCAMB:
         k_large = np.array([5.0])
         S_small = hmcode20.S(k_small, z_arr[:1])
         S_large = hmcode20.S(k_large, z_arr[:1])
-        assert float(S_large) < float(S_small)
+        assert S_large.item() < S_small.item()
 
     def test_S_suppressed_at_small_scales_mead2015(self, hmcode15, z_arr):
         k_small = np.array([0.1])
         k_large = np.array([5.0])
         S_small = hmcode15.S(k_small, z_arr[:1])
         S_large = hmcode15.S(k_large, z_arr[:1])
-        assert float(S_large) < float(S_small)
+        assert S_large.item() < S_small.item()
 
     def test_S_high_z_is_one(self, hmcode20, k_arr):
         # Beyond the NL grid (z > ~5) suppression should be 1
@@ -229,6 +229,42 @@ class TestBCemuCAMB:
         S_model = bcemu25.S(k_arr, np.array([0.0]))[0]
         k_ok = (k_arr >= k_mpc_emu[0]) & (k_arr <= k_mpc_emu[-1])
         np.testing.assert_allclose(S_model[k_ok], S_ref[k_ok], rtol=0.05)
+
+    def test_S_covers_full_emulator_z_range(self, bcemu25):
+        """S must follow the emulator up to its last z node, not the last CAMB node."""
+        from BCemu import BCemu2025
+        emu = BCemu2025(backend='numpy')
+        h = bcemu25.cosmo_params['H0'] / 100.0
+        assert bcemu25._z_emu[-1] == pytest.approx(emu.z_grid[-1])
+        k_hMpc = np.array([1.0, 5.0])
+        for z in [2.8, 3.0, float(emu.z_grid[-1])]:
+            k_e, S_e = emu.get_boost(BCM_PARAMS_2025, z, 0.70)
+            S_ref = np.interp(k_hMpc, np.asarray(k_e), np.asarray(S_e))
+            S_model = bcemu25.S(k_hMpc * h, np.array([z]))[0]
+            np.testing.assert_allclose(S_model, S_ref, rtol=0.01)
+
+    def test_invalid_z_extrap_raises(self):
+        with pytest.raises(ValueError):
+            BCemuCAMB(BCM_PARAMS_2025, z_extrap='bogus')
+
+    def test_z_extrap_policies(self, bcemu25):
+        h = bcemu25.cosmo_params['H0'] / 100.0
+        k = np.array([1.0, 5.0]) * h
+        z_max = bcemu25._z_emu[-1]
+        z_out = np.array([z_max + 0.5, 50.0])
+        S_edge = bcemu25.S(k, np.array([z_max]))[0]
+        try:
+            bcemu25.z_extrap = None
+            np.testing.assert_allclose(bcemu25.S(k, z_out), 1.0)
+            bcemu25.z_extrap = 'fixed'
+            np.testing.assert_allclose(bcemu25.S(k, z_out), np.tile(S_edge, (2, 1)))
+            bcemu25.z_extrap = 'extrapolate'
+            S_ex = bcemu25.S(k, np.array([z_max, z_max + 1e-6, 50.0]))
+            # continuous at the edge, and never further from 1 than the edge
+            np.testing.assert_allclose(S_ex[1], S_ex[0], rtol=1e-4)
+            assert np.all(np.abs(S_ex[2] - 1.0) <= np.abs(S_edge - 1.0) + 1e-12)
+        finally:
+            bcemu25.z_extrap = None
 
     def test_bcemu2021(self, k_arr, z_arr):
         model = BCemuCAMB(BCM_PARAMS_2021, baryonic_feedback='BCemu2021',

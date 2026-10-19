@@ -7,6 +7,14 @@ from scipy import special
 from scipy.interpolate import splev, splrep, bisplrep, bisplev
 import os, pickle
 from glob import glob
+import sys, types
+
+# The BCemu2021 emulators are pickled smt==1.0.0 objects. smt 1.0.0 imports
+# pyDOE2, whose doe_factorial.py has an unused `import imp`; `imp` was removed
+# in Python 3.12. Register an empty stand-in so smt imports on Python >= 3.12.
+if sys.version_info >= (3, 12) and 'imp' not in sys.modules:
+	sys.modules['imp'] = types.ModuleType('imp')
+
 _SMT_AVAILABLE = False
 try:
     import smt
