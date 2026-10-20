@@ -92,7 +92,16 @@ def hmcode20():
 
 @pytest.fixture(scope="module")
 def hmcode15():
-    return HMcodeCAMB(baryonic_feedback='mead2015', lmax=500, kmax=10.0)
+    # A_baryon below the DMO value 3.13 gives feedback-like suppression
+    return HMcodeCAMB(baryonic_feedback='mead2015', A_baryon=2.0,
+                      lmax=500, kmax=10.0)
+
+
+@pytest.mark.parametrize("nl_model", ['takahashi', 'halofit'])
+def test_nl_model_options(nl_model, k_arr, z_arr):
+    model = BaryonicCAMB(lmax=500, kmax=10.0, nl_model=nl_model)
+    pk = model.matter_spectrum(k_arr, z_arr)
+    assert np.all(np.isfinite(pk['P_NL_dmo'])) and np.all(pk['P_NL_dmo'] > 0)
 
 
 class TestHMcodeCAMB:
@@ -118,6 +127,17 @@ class TestHMcodeCAMB:
         S_small = hmcode15.S(k_small, z_arr[:1])
         S_large = hmcode15.S(k_large, z_arr[:1])
         assert S_large.item() < S_small.item()
+
+    def test_mead2015_dmo_params_give_S_one(self, k_arr, z_arr):
+        model = HMcodeCAMB(baryonic_feedback='mead2015', lmax=500, kmax=10.0)
+        np.testing.assert_allclose(model.S(k_arr, z_arr), 1.0, rtol=1e-6)
+
+    def test_S_independent_of_nl_model(self, hmcode20, k_arr, z_arr):
+        # S compares HMcode with and without feedback; nl_model only sets P_NL_dmo
+        other = HMcodeCAMB(baryonic_feedback='mead2020', logT_AGN=7.8,
+                           lmax=500, kmax=10.0, nl_model='takahashi')
+        np.testing.assert_allclose(other.S(k_arr, z_arr),
+                                   hmcode20.S(k_arr, z_arr), rtol=1e-6)
 
     def test_S_high_z_is_one(self, hmcode20, k_arr):
         # Beyond the NL grid (z > ~5) suppression should be 1

@@ -45,6 +45,13 @@ class BaryonicCAMB:
         Maximum multipole for CMB spectra.
     kmax : float
         Maximum wavenumber [Mpc^-1] for matter power spectrum grids.
+    nl_model : {'mead2020', 'takahashi', 'halofit'}
+        Dark-matter-only non-linear model for P_NL_dmo; P_dmb = P_NL_dmo * S.
+        'mead2020' (default) is HMcode-2020 without baryonic feedback
+        (Mead et al. 2021). 'takahashi' is the Takahashi et al. (2012)
+        recalibration of Halofit. 'halofit' is the original Halofit of
+        Smith et al. (2003) (CAMB's 'original'); note CLASS uses the name
+        'halofit' for the Takahashi version.
     lensing_method : {'camb', 'limber'}
         How C_L^kk (and the consistent lensed CMB spectra) are computed.
         'camb' (default) uses CAMB's own non-Limber lensing integration fed
@@ -80,7 +87,10 @@ class BaryonicCAMB:
     C_LIGHT = 2.99792458e5  # km/s
     _VALID_K_EXTRAP  = (None, 1, 'fixed', 'same', 'extrapolate')
     _VALID_Z_EXTRAP  = (None, 1, 'fixed', 'same', 'extrapolate')
-    _VALID_NL_MODEL  = ('mead2020', 'takahashi', 'halofit')
+    # nl_model name -> CAMB halofit_version (all dark-matter-only)
+    _NL_MODEL_CAMB   = {'mead2020': 'mead2020', 'takahashi': 'takahashi',
+                        'halofit': 'original'}
+    _VALID_NL_MODEL  = tuple(_NL_MODEL_CAMB)
     _VALID_LENSING_METHOD = ('camb', 'limber')
 
     def __init__(self, cosmo_params=None, lmax=3000, kmax=50.0,
@@ -179,7 +189,7 @@ class BaryonicCAMB:
         pars = self._make_cosmo_pars()
         pars.set_matter_power(redshifts=list(z_nl), kmax=self.kmax)
         pars.NonLinear = camb_model.NonLinear_both
-        pars.NonLinearModel.set_params(self.nl_model)
+        pars.NonLinearModel.set_params(self._NL_MODEL_CAMB[self.nl_model])
         res = camb.get_results(pars)
         _, self._z_nl, self._pk_nl_dmo = \
             res.get_nonlinear_matter_power_spectrum(hubble_units=False, k_hunit=False)
@@ -540,7 +550,11 @@ class HMcodeCAMB(BaryonicCAMB):
     """
     Baryonic feedback via HMcode built into CAMB (Mead et al.).
 
-    S(k, z) = P^NL_{feedback} / P^NL_{DMO}
+    S(k, z) = P^NL_{feedback} / P^NL_{DMO}, with both computed by the same
+    HMcode version, so S carries only the feedback effect. It is then applied
+    to the P_NL_dmo of ``nl_model``. The DMO reference is 'mead2020' for
+    'mead2020', and 'mead2015' with the DMO-calibrated A=3.13, eta=0.603 for
+    'mead2015'.
 
     Parameters
     ----------
@@ -551,9 +565,12 @@ class HMcodeCAMB(BaryonicCAMB):
         Log10 of AGN heating temperature [K]. Only used for 'mead2020'.
         Default 7.8.
     A_baryon : float
-        HMcode baryon amplitude parameter. Default 3.13.
+        HMcode-2015 halo concentration amplitude. Only used for 'mead2015'.
+        Default 3.13 is the dark-matter-only calibration, which gives S=1;
+        lower values mimic feedback.
     eta_baryon : float
-        HMcode baryon eta parameter. Default 0.603.
+        HMcode-2015 halo bloating parameter. Only used for 'mead2015'.
+        Default 0.603 is the dark-matter-only calibration.
     cosmo_params : dict, optional
     lmax : int
     kmax : float
@@ -591,32 +608,47 @@ class HMcodeCAMB(BaryonicCAMB):
         self._setup_feedback_grid()
         print(f"HMcodeCAMB ({baryonic_feedback}) ready.")
 
-    def _setup_feedback_grid(self):
-        camb_name = self._CAMB_MODEL[self.baryonic_feedback]
+    # DMO reference with the same HMcode version: (CAMB name, A, eta)
+    _CAMB_DMO_REF = {
+        'mead2020': ('mead2020', 3.13, 0.603),
+        'mead2015': ('mead2015', 3.13, 0.603),
+    }
+
+    def _hmcode_pk(self, camb_name, A, eta, logT_AGN=None):
         pars = self._make_cosmo_pars()
         pars.set_matter_power(redshifts=list(self._z_nl), kmax=self.kmax)
         pars.NonLinear = camb_model.NonLinear_both
         pars.NonLinearModel.set_params(camb_name)
-        pars.NonLinearModel.HMCode_A_baryon   = self.A_baryon
-        pars.NonLinearModel.HMCode_eta_baryon = self.eta_baryon
-        if self.baryonic_feedback == 'mead2020':
-            pars.NonLinearModel.HMCode_logT_AGN = self.logT_AGN
+        pars.NonLinearModel.HMCode_A_baryon   = A
+        pars.NonLinearModel.HMCode_eta_baryon = eta
+        if logT_AGN is not None:
+            pars.NonLinearModel.HMCode_logT_AGN = logT_AGN
         res = camb.get_results(pars)
-        _, _, pk_fb = res.get_nonlinear_matter_power_spectrum(
+        _, _, pk = res.get_nonlinear_matter_power_spectrum(
             hubble_units=False, k_hunit=False)
+        return RectBivariateSpline(
+            self._z_nl, np.log(self._k_grid), np.log(pk), kx=3, ky=3)
 
-        lk = np.log(self._k_grid)
-        self._spline_pk_fb = RectBivariateSpline(
-            self._z_nl, lk, np.log(pk_fb), kx=3, ky=3
-        )
+    def _setup_feedback_grid(self):
+        logT = self.logT_AGN if self.baryonic_feedback == 'mead2020' else None
+        self._spline_pk_fb = self._hmcode_pk(
+            self._CAMB_MODEL[self.baryonic_feedback],
+            self.A_baryon, self.eta_baryon, logT)
+        self._spline_pk_ref = self._hmcode_pk(
+            *self._CAMB_DMO_REF[self.baryonic_feedback])
 
     def _eval_pk_fb(self, k, z):
         lk = np.log(np.clip(k, self._k_grid[0], self._k_grid[-1]))
         zc = np.clip(z, self._z_nl[0], self._z_nl[-1])
         return np.exp(self._spline_pk_fb(zc, lk, grid=True))
 
+    def _eval_pk_ref(self, k, z):
+        lk = np.log(np.clip(k, self._k_grid[0], self._k_grid[-1]))
+        zc = np.clip(z, self._z_nl[0], self._z_nl[-1])
+        return np.exp(self._spline_pk_ref(zc, lk, grid=True))
+
     def S(self, k, z_array):
-        """S(k,z) = P^NL_feedback / P^NL_dmo. Returns 1 for z beyond grid."""
+        """S(k,z) = P^NL_feedback / P^NL_dmo (same HMcode version). 1 beyond z grid."""
         k_arr = np.atleast_1d(k)
         z_arr = np.atleast_1d(z_array)
 
@@ -628,7 +660,7 @@ class HMcodeCAMB(BaryonicCAMB):
             lk = np.log(np.clip(k_pts, k_min, k_max))
             return np.clip(
                 np.exp(self._spline_pk_fb(z_valid, lk, grid=True)) /
-                np.exp(self._spline_pk_nl(z_valid, lk, grid=True)),
+                np.exp(self._spline_pk_ref(z_valid, lk, grid=True)),
                 1e-10, None)
 
         if policy == 'extrapolate':
@@ -662,12 +694,12 @@ class HMcodeCAMB(BaryonicCAMB):
                     0.0, None)
         elif policy in ('fixed', 'same'):
             pk_fb  = self._eval_pk_fb(k_arr, z_valid)
-            pk_dmo = self._eval_pk_nl(k_arr, z_valid)
+            pk_dmo = self._eval_pk_ref(k_arr, z_valid)
             Sk = pk_fb / pk_dmo
         else:  # None or 1 — S=1 outside [k_min, k_max]
             k_c = np.clip(k_arr, k_min, k_max)
             pk_fb  = self._eval_pk_fb(k_c, z_valid)
-            pk_dmo = self._eval_pk_nl(k_c, z_valid)
+            pk_dmo = self._eval_pk_ref(k_c, z_valid)
             Sk = pk_fb / pk_dmo
             k_out = (k_arr < k_min) | (k_arr > k_max)
             if k_out.any():
@@ -754,7 +786,8 @@ class HydroSimCAMB(BaryonicCAMB):
 
 class BCemuCAMB(BaryonicCAMB):
     """
-    Baryonic feedback from BCemu emulators.
+    Baryonic feedback from BCemu emulators: P_dmb = P_NL_dmo * S_BCemu,
+    with P_NL_dmo from the dark-matter-only ``nl_model``.
 
     Parameters
     ----------
@@ -770,6 +803,12 @@ class BCemuCAMB(BaryonicCAMB):
     cosmo_params : dict, optional
     lmax : int
     kmax : float
+    nl_model : {'mead2020', 'takahashi', 'halofit'}
+        Dark-matter-only non-linear model for P_NL_dmo. Default 'mead2020'
+        (HMcode-2020 without feedback). See ``BaryonicCAMB``.
+    k_extrap, z_extrap : see ``BaryonicCAMB``
+        S outside the emulator's k range (0.034-12.5 h/Mpc) and z range
+        (0-3.04 for BCemu2025, 0-2 for BCemu2021). Default None: S=1.
     """
 
     def __init__(self, bcm_params, baryonic_feedback='BCemu2025', q2=0.70,
