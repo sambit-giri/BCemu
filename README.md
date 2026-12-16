@@ -41,11 +41,9 @@ The core dependencies are installed automatically. Some features require optiona
   pip install torch        # for backend='torch' (differentiable via autograd)
   ```
 
-- **BCemu2021 emulators** (`BCM_7param` / `BCM_3param`):
-  ```
-  pip install smt==1.0.0
-  ```
-  A clear error message is shown if you try to use these emulators without `smt` installed.
+- **BCemu2021 emulators** (`BCM_7param` / `BCM_3param` / `BCM_1param`): no extra install needed.
+  Since v2.1.0 they are evaluated with numpy; `smt` and `pyDOE2` are no longer required, so they work on Python ≥ 3.12.
+  The trained emulators (~12 MB) are downloaded on first use.
 
 ### Tests
 
@@ -53,7 +51,7 @@ For testing, use [pytest](https://docs.pytest.org/en/stable/), which can be inst
 
 | Test file | Marker | What it tests |
 |-----------|--------|---------------|
-| `tests/test_BCemu2021.py` | `bcemu2021` | BCM 7-param and 3-param emulators (BCemu2021) |
+| `tests/test_BCemu2021.py` | `bcemu2021` | BCM 7-, 3- and 1-param emulators (BCemu2021) |
 | `tests/test_BCemu2025.py` | `bcemu2025` | JAX, numpy, and torch backends (BCemu2025) |
 
 Run all tests:
@@ -133,7 +131,7 @@ J = jax.jacfwd(bfcemu.get_boost_differentiable)(params, z=0.5)
 
 ### BCemu2021
 
-Requires `smt==1.0.0` (`pip install smt==1.0.0`). Script to get the baryonic power suppression.
+Script to get the baryonic power suppression. Since v2.1.0 the emulators need only numpy (no `smt`).
 
 ```python
 import numpy as np
@@ -170,6 +168,8 @@ plt.show()
 The package also has a three-parameter baryonification model. Model A assumes all three parameters to be independent of redshift while model B assumes the parameters to be redshift-dependent via the following form: 
 
 ![](https://latex.codecogs.com/svg.latex?\inline&space;X(z)&space;=&space;X_0(1&plus;z)^{-\nu}).
+
+For the halo mass the evolution is applied to `log10Mc` itself, i.e. $\log_{10}M_c(z) = \log_{10}M_c\,(1+z)^{-\nu_{Mc}}$ (not to $M_c$). Evolved values outside the training range are clipped to it, with a `UserWarning`. Only the free parameters evolve: in `BCM_3param` (`BCM_1param`) a non-zero `nu_*` for a fixed parameter (`mu, gamma, delta, eta`, and also `thej, deta` for `BCM_1param`) raises a `ValueError`. Parameters and `nu_*` passed to `get_boost` apply to that call only.
 
 Below an example fit to the BAHAMAS simulation result is shown.
 

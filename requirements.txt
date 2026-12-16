@@ -1,20 +1,9 @@
-cython
 numpy
 scipy
 matplotlib
-astropy
-scikit-learn
-# optional — only needed for the BCemu2021 emulator (BCM_7param / BCM_3param):
-# pip install smt==1.0.0
-wget
 pandas
 tqdm
-pytest
-nose
-# torch
-# joblib
-# onnxruntime
-# onnx
+wget
 msgpack
 # optional backends (install as needed):
 # pip install jax flax       # for backend='jax'
