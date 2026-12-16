@@ -89,7 +89,7 @@ def download_emulators(model_name='BCemu2021', force_download=False):
 
     Args:
         model_name (str): The name of the model to download. 
-                          Either 'BCemu2021' or 'BCemu2025'.
+                          'BCemu2021' (numpy .npz), 'BCemu2021-smt' (legacy smt pickles) or 'BCemu2025'.
         force_download (bool): If True, existing emulator files will be deleted
                                and re-downloaded. Defaults to False.
     """
@@ -102,23 +102,22 @@ def download_emulators(model_name='BCemu2021', force_download=False):
     path_to_emul_folder = get_package_resource_path(package_name, data_dir_name)
     os.makedirs(path_to_emul_folder, exist_ok=True)
 
-    if model_name.lower() == 'bcemu2021':
+    if model_name.lower() in ('bcemu2021', 'bcemu2021-smt'):
+        # 'BCemu2021': numpy (.npz) emulators, read by BCemu.kpls.NumpyKPLS.
+        # 'BCemu2021-smt': the original smt==1.0.0 pickles (legacy, need smt).
         print('Target directory:', path_to_emul_folder)
+        # Both formats are assets of the v1.0 release (the .npz were added for v2.1.0).
         base_url = 'https://github.com/sambit-giri/BCemu/releases/download/v1.0/'
-        files_to_download = [
-            'kpls_emulator_z0_nComp3.pkl',
-            'kpls_emulator_z0p5_nComp3.pkl',
-            'kpls_emulator_z1_nComp3.pkl',
-            'kpls_emulator_z1p5_nComp3.pkl',
-            'kpls_emulator_z2_nComp3.pkl'
-        ]
+        ext = 'npz' if model_name.lower() == 'bcemu2021' else 'pkl'
+        files_to_download = [f'kpls_emulator_z{tag}_nComp3.{ext}'
+                             for tag in ('0', '0p5', '1', '1p5', '2')]
 
         for filename in files_to_download:
-            url = os.path.join(base_url, filename)
+            url = base_url + filename
             path = os.path.join(path_to_emul_folder, filename)
             _download_file(url, path, force=force_download)
-        
-        print('...BCemu2021 download process finished.')
+
+        print(f'...{model_name} download process finished.')
 
     elif model_name.lower() == 'bcemu2025':
         print('Target directory:', path_to_emul_folder)

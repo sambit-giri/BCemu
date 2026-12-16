@@ -14,7 +14,7 @@ with open('requirements.txt') as f:
     requirements = f.read().splitlines()
 
 setup(name='BCemu',
-      version='2.0.6',
+      version='2.1.0',
       description='Using emulators to implement baryonic effects.',
       url=BCemu_link,
       author='Sambit Giri',
@@ -28,6 +28,12 @@ setup(name='BCemu',
       install_requires=requirements,
       extras_require={
           'spectra': ['camb>=1.6.6'],
+          'test': ['pytest'],
+          # differentiable backends of BCemu2025 (backend='jax' / backend='torch')
+          'jax': ['jax', 'flax'],
+          'torch': ['torch'],
+          # only to load the original smt pickles of BCemu2021 (comparison tests)
+          'legacy2021': ['smt==1.0.0'],
       },
       # zip_safe=False,
       include_package_data=True,

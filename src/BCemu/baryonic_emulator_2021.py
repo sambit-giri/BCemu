@@ -1,29 +1,42 @@
 """
+BCemu2021: KPLS emulators of the baryonic suppression of the matter power
+spectrum (Giri & Schneider 2021, JCAP 12 046).
+
 Created by Sambit K. Giri
+
+The emulators are evaluated with numpy (:class:`BCemu.kpls.NumpyKPLS`) from
+``.npz`` files. Since v2.1.0 neither ``smt`` nor ``pyDOE2`` is needed. The
+original ``smt==1.0.0`` pickles can still be loaded by passing ``.pkl`` paths
+in ``emul_names`` (this needs ``smt==1.0.0``).
 """
 
+import os
+import sys
+import types
+import pickle
+import warnings
+
 import numpy as np
-from scipy import special
-from scipy.interpolate import splev, splrep, bisplrep, bisplev
-import os, pickle
-from glob import glob
-_SMT_AVAILABLE = False
-try:
-    import smt
-    _SMT_AVAILABLE = True
-except ImportError:
-    pass
+from scipy.interpolate import splev, splrep
 
 from .download import get_package_resource_path
+from .kpls import NumpyKPLS
 
 # Define the package where the files are located
 package_name = "BCemu"
 
-path_to_emu0_file   = get_package_resource_path(package_name, 'input_data/kpls_emulator_z0_nComp3.pkl')
-path_to_emu0p5_file = get_package_resource_path(package_name, 'input_data/kpls_emulator_z0p5_nComp3.pkl')
-path_to_emu1_file   = get_package_resource_path(package_name, 'input_data/kpls_emulator_z1_nComp3.pkl')
-path_to_emu1p5_file = get_package_resource_path(package_name, 'input_data/kpls_emulator_z1p5_nComp3.pkl')
-path_to_emu2_file   = get_package_resource_path(package_name, 'input_data/kpls_emulator_z2_nComp3.pkl')
+_Z_TAGS = {'0': '0', '0.5': '0p5', '1': '1', '1.5': '1p5', '2': '2'}
+
+
+def _emulator_path(z_tag, ext='npz'):
+	return get_package_resource_path(package_name, f'input_data/kpls_emulator_z{z_tag}_nComp3.{ext}')
+
+
+path_to_emu0_file   = _emulator_path('0')
+path_to_emu0p5_file = _emulator_path('0p5')
+path_to_emu1_file   = _emulator_path('1')
+path_to_emu1p5_file = _emulator_path('1p5')
+path_to_emu2_file   = _emulator_path('2')
 
 ks_emulated = np.array([ 0.0341045 ,  0.05861015,  0.08348237,  0.10855948,  0.13396836,
 		        0.15800331,  0.18254227,  0.20724802,  0.23212444,  0.2567891 ,
@@ -73,31 +86,80 @@ ks_emulated = np.array([ 0.0341045 ,  0.05861015,  0.08348237,  0.10855948,  0.1
 		       11.64610273, 11.78114023, 11.9283919 , 12.0756593 , 12.22293269,
 		       12.37017986, 12.51740232])
 
+#: Baryonification parameters, in the emulator's input order (fb is appended).
+PARAM_NAMES = ('log10Mc', 'mu', 'thej', 'gamma', 'delta', 'eta', 'deta')
+#: Redshift-evolution parameter of each baryonification parameter.
+NU_NAMES = {'log10Mc': 'nu_Mc', 'mu': 'nu_mu', 'thej': 'nu_thej', 'gamma': 'nu_gamma',
+            'delta': 'nu_delta', 'eta': 'nu_eta', 'deta': 'nu_deta'}
+#: Training box (log10Mc, mu, thej, gamma, delta, eta, deta, fb).
+PARAM_MINS = (11, 0.0, 2, 1, 3,  0.05, 0.05, 0.10)
+PARAM_MAXS = (15, 2.0, 8, 4, 11, 0.40, 0.40, 0.25)
+#: Redshifts at which the emulators are trained.
+Z_TRAINED = (0.0, 0.5, 1.0, 1.5, 2.0)
 
-def check_trained_emulators():
-	if not ( len(glob(path_to_emu0_file))*len(glob(path_to_emu0p5_file))*len(glob(path_to_emu1_file))*len(glob(path_to_emu1p5_file))*len(glob(path_to_emu2_file)) ):
+
+class BCemuParameterError(ValueError, AssertionError):
+	"""A parameter is outside the BCemu2021 training box.
+
+	Subclasses both ``ValueError`` and ``AssertionError``: code written for
+	BCemu < 2.1, which raised a bare ``AssertionError``, keeps working.
+	"""
+
+
+def _check_param(name, value, mn, mx):
+	if not (mn <= value <= mx):
+		raise BCemuParameterError(
+			f"\n\n❌ Parameter '{name}' is outside its allowed range.\n"
+			f"   - Value provided: {value}\n"
+			f"   - Allowed range : [{mn}, {mx}]\n"
+		)
+
+
+def check_trained_emulators(emul_names=None):
+	paths = list(emul_names.values()) if emul_names is not None else [_emulator_path(t) for t in _Z_TAGS.values()]
+	missing = [p for p in paths if not os.path.exists(p)]
+	if missing:
 		from . import download
 		download.download_emulators(model_name='BCemu2021')
+		missing = [p for p in paths if not os.path.exists(p)]
+		if missing:
+			raise FileNotFoundError(f"BCemu2021 emulator files not found: {missing}")
+
+
+def _load_smt_pickle(path):
+	"""Load a legacy smt==1.0.0 pickle (needs smt)."""
+	# smt 1.0.0 imports pyDOE2, whose doe_factorial.py has an unused `import imp`
+	# (`imp` was removed in Python 3.12).
+	if sys.version_info >= (3, 12) and 'imp' not in sys.modules:
+		sys.modules['imp'] = types.ModuleType('imp')
+	try:
+		import smt  # noqa: F401
+	except ImportError as err:
+		raise ImportError(
+			"Loading the legacy BCemu2021 pickles needs 'smt==1.0.0'. "
+			"The default .npz emulators do not."
+		) from err
+	with open(path, 'rb') as f:
+		emu = pickle.load(f)
+	emu.options['print_prediction'] = False
+	return emu
+
+
+def load_emulator(path):
+	"""Load one BCemu2021 emulator: ``.npz`` (numpy) or legacy ``.pkl`` (smt)."""
+	if str(path).endswith('.pkl'):
+		return _load_smt_pickle(path)
+	return NumpyKPLS(path)
+
 
 def ps_suppression_8param(theta, emul, return_std=False):
-    log10Mc, mu, thej, gamma, delta, eta, deta, fb = theta
-    # fb = 0.1612
-    mins = np.array([11, 0.0, 2, 1, 3,  0.05, 0.05, 0.10])
-    maxs = np.array([15, 2.0, 8, 4, 11, 0.40, 0.40, 0.25])
-    assert mins[0]<=log10Mc<=maxs[0]
-    assert mins[1]<=mu<=maxs[1]
-    assert mins[2]<=thej<=maxs[2]
-    assert mins[3]<=gamma<=maxs[3]
-    assert mins[4]<=delta<=maxs[4]
-    assert mins[5]<=eta<=maxs[5]
-    assert mins[6]<=deta<=maxs[6]
-    assert mins[7]<=fb<=maxs[7]
-    theta = [log10Mc, mu, thej, gamma, delta, eta, deta, fb]
-    if type(theta)==list: theta = np.array(theta)
-    if theta.ndim==1: theta = theta[None,:]
-    out = emul.predict_values(theta)#, return_std=True)
-    # print(out.shape)
-    return out.squeeze()
+	if return_std:
+		raise NotImplementedError("The BCemu2021 emulators do not provide a standard deviation.")
+	theta = np.asarray(theta, dtype=float)
+	for name, value, mn, mx in zip(PARAM_NAMES + ('fb',), theta, PARAM_MINS, PARAM_MAXS):
+		_check_param(name, value, mn, mx)
+	return np.asarray(emul.predict_values(theta[None, :])).squeeze()
+
 
 def nearest_element_idx(arr, a, both=True):
 	if both:
@@ -107,23 +169,31 @@ def nearest_element_idx(arr, a, both=True):
 	else:
 		return np.abs(arr-a).argmin()
 
+
 def clip_range(x, mn, mx, message=None):
 	if x<mn: out = mn
 	elif x>mx: out = mx
 	else: out = x
 	if out!=x:
 		if message is not None: print('{} set from {:.3f} to {:.3f}'.format(message,x,out))
-	return out 
+	return out
+
 
 class use_emul:
+	"""Base class of the BCemu2021 emulators.
+
+	The baryonification parameters and their redshift evolution (``nu_*``) are
+	read from the dictionary given to :meth:`run` / ``get_boost`` and apply to
+	that call only. ``nu_*`` not in the dictionary fall back to the instance
+	attributes of the same name (0 by default).
+
+	Redshift evolution: ``p(z) = p (1+z)^(-nu_p)`` for each parameter, applied
+	to ``log10Mc`` itself for the halo mass (``log10Mc(z) = log10Mc (1+z)^(-nu_Mc)``).
+	"""
+
 	def __init__(self, emul_names=None, Ob=0.0463, Om=0.2793, verbose=True):
-		if not _SMT_AVAILABLE:
-			raise ImportError(
-				"The 'smt' package is required for the BCemu2021 emulator.\n"
-				"Install it with:  pip install smt==1.0.0"
-			)
 		if emul_names is None:
-			emul_names = {'0'  : path_to_emu0_file, 
+			emul_names = {'0'  : path_to_emu0_file,
 						  '0.5': path_to_emu0p5_file,
 						  '1'  : path_to_emu1_file,
 						  '1.5': path_to_emu1p5_file,
@@ -131,11 +201,13 @@ class use_emul:
 						  }
 		self.emul_names = emul_names
 		self.verbose    = verbose
-		check_trained_emulators()
+		check_trained_emulators(self.emul_names)
 		self.load_emulators()
 		self.update_cosmology(Ob, Om)
 		self.ks0 = ks_emulated
-		self.__dict__.update({'nu_Mc': 0, 'nu_mu': 0, 'nu_thej': 0, 'nu_gamma': 0, 'nu_delta': 0, 'nu_eta': 0, 'nu_deta': 0})
+		self.mins = list(PARAM_MINS)
+		self.maxs = list(PARAM_MAXS)
+		self.__dict__.update({nu: 0 for nu in NU_NAMES.values()})
 
 	def load_emulators(self, emul_names=None):
 		if emul_names is not None: self.emul_names = emul_names
@@ -143,102 +215,101 @@ class use_emul:
 		zs = []
 		for ke in self.emul_names:
 			zs.append(float(ke))
-			emu = pickle.load(open(self.emul_names[ke],'rb'))
-			emu.options['print_prediction'] = False
-			emulators.append(emu)
+			emulators.append(load_emulator(self.emul_names[ke]))
 		if self.verbose: print('Emulators loaded.')
-		self.emulators = np.array(emulators)
+		self.emulators = np.array(emulators, dtype=object)
 		self.emul_zs   = np.array(zs)
 
 	def update_cosmology(self, Ob, Om):
 		self.fb = Ob/Om
 		if self.verbose: print('Baryon fraction is set to {:.3f}'.format(self.fb))
 
-	def check_range(self):
-		"""
-		Assigns parameter bounds to instance attributes and checks if all
-		model parameters are within their allowed ranges.
+	def _resolve(self, BCM_dict, nu_dict=None):
+		"""Parameters and redshift evolution for one call, without touching the instance."""
+		params = dict(BCM_dict)
+		if nu_dict is not None: params.update(nu_dict)
+		missing = [p for p in PARAM_NAMES if p not in params]
+		if missing:
+			raise KeyError(f"Missing baryonification parameter(s): {', '.join(missing)}.")
+		values = {p: float(params[p]) for p in PARAM_NAMES}
+		nus = {nu: float(params.get(nu, getattr(self, nu, 0))) for nu in NU_NAMES.values()}
+		return values, nus
 
-		If a parameter is found to be outside its bounds, this function will
-		raise an AssertionError that pinpoints the problematic parameter, its
-		value, and its valid range.
-		"""
-		# Define the parameter names and their bounds
-		param_names = ['log10Mc', 'mu', 'thej', 'gamma', 'delta', 'eta', 'deta', 'fb']
-		mins = [11, 0.0, 2, 1, 3,  0.05, 0.05, 0.10]
-		maxs = [15, 2.0, 8, 4, 11, 0.40, 0.40, 0.25]
-
-		# Assign bounds to instance attributes for use by other methods
-		self.mins = mins
-		self.maxs = maxs
-
-		# Create a list of the current values of the parameters
-		values = [self.log10Mc, self.mu, self.thej, self.gamma, self.delta, self.eta, self.deta, self.fb]
-
-		# Iterate and check each parameter individually
-		for name, value, min_val, max_val in zip(param_names, values, self.mins, self.maxs):
-			in_range = min_val <= value <= max_val
-			
-			# If a parameter is out of range, create a specific error message
-			# and raise an AssertionError, immediately halting execution.
-			if not in_range:
-				error_message = (
-					f"\n\n❌ Parameter '{name}' is outside its allowed range.\n"
-					f"   - Value provided: {value}\n"
-					f"   - Allowed range : [{min_val}, {max_val}]\n"
-				)
-				assert in_range, error_message
-				
+	def check_range(self, values=None, fb=None):
+		"""Raise :class:`BCemuParameterError` if a parameter is outside the training box."""
+		if values is None:
+			values = {p: getattr(self, p) for p in PARAM_NAMES}
+		fb = self.fb if fb is None else fb
+		for name, mn, mx in zip(PARAM_NAMES + ('fb',), self.mins, self.maxs):
+			_check_param(name, values[name] if name != 'fb' else fb, mn, mx)
 		return None
 
-	def z_evolve_param(self, z):
-		self.log10Mc = clip_range(self.log10Mc*(1+z)**(-self.nu_Mc),  self.mins[0], self.maxs[0], message='log10Mc' if self.verbose else None)
-		self.mu      = clip_range(self.mu*(1+z)**(-self.nu_mu),       self.mins[1], self.maxs[1], message='mu' if self.verbose else None)
-		self.thej    = clip_range(self.thej*(1+z)**(-self.nu_thej),   self.mins[2], self.maxs[2], message='thej' if self.verbose else None)
-		self.gamma   = clip_range(self.gamma*(1+z)**(-self.nu_gamma), self.mins[3], self.maxs[3], message='gamma' if self.verbose else None)
-		self.delta   = clip_range(self.delta*(1+z)**(-self.nu_delta), self.mins[4], self.maxs[4], message='delta' if self.verbose else None)
-		self.eta     = clip_range(self.eta*(1+z)**(-self.nu_eta),     self.mins[5], self.maxs[5], message='eta' if self.verbose else None)
-		self.deta    = clip_range(self.deta*(1+z)**(-self.nu_deta),   self.mins[6], self.maxs[6], message='deta' if self.verbose else None)
-		if self.verbose: 
-			if not self.log10Mc or not self.mu or not self.thej or not self.gamma or not self.delta or not self.eta or not self.deta:
-				if not z:
-					print('Parameters evolved.')
-		return None
+	def evolve_params(self, values, nus, z):
+		"""Parameters at redshift ``z``, without changing the instance.
 
-	def make_theta(self, z):
-		self.z_evolve_param(z)
-		theta = [self.log10Mc, self.mu, self.thej, self.gamma, self.delta, self.eta, self.deta, self.fb]		
-		return theta 
+		Each parameter evolves as ``p(z) = p (1+z)^(-nu_p)``. For the halo mass
+		this is applied to ``log10Mc`` itself, ``log10Mc(z) = log10Mc (1+z)^(-nu_Mc)``,
+		not to ``Mc``. Evolved values outside the training box are clipped to it,
+		with a ``UserWarning``.
+		"""
+		evolved = {}
+		for i, p in enumerate(PARAM_NAMES):
+			raw = values[p]*(1+z)**(-nus[NU_NAMES[p]])
+			evolved[p] = clip_range(raw, self.mins[i], self.maxs[i])
+			if evolved[p] != raw:
+				warnings.warn(f"BCemu2021: {p}(z={z:g}) = {raw:.4g} with {NU_NAMES[p]} = {nus[NU_NAMES[p]]:g} "
+							  f"is outside the training range [{self.mins[i]}, {self.maxs[i]}]; "
+							  f"clipped to {evolved[p]:.4g}.", stacklevel=2)
+		return evolved
+
+	def make_theta(self, z, values=None, nus=None):
+		if values is None: values = {p: getattr(self, p) for p in PARAM_NAMES}
+		if nus is None: nus = {nu: getattr(self, nu) for nu in NU_NAMES.values()}
+		evolved = self.evolve_params(values, nus, z)
+		return [evolved[p] for p in PARAM_NAMES] + [self.fb]
 
 	def run(self, BCM_dict, z=0, nu_dict=None, return_std=False):
-		assert 0<=z<=2
-		self.BCM_dict = BCM_dict
-
-		self.__dict__.update(BCM_dict)
-		if nu_dict is not None: self.__dict__.update(nu_dict)
-
-		self.check_range()
+		"""Suppression on the trained wavenumbers ``self.ks0`` for ``0 <= z <= 2``."""
+		if return_std:
+			raise NotImplementedError("The BCemu2021 emulators do not provide a standard deviation.")
+		if not 0 <= z <= 2:
+			raise ValueError(f"BCemu2021.run needs 0 <= z <= 2, got z={z}.")
+		values, nus = self._resolve(BCM_dict, nu_dict)
+		self.check_range(values)
+		# Keep the last parameters as attributes, for inspection only.
+		self.BCM_dict = dict(BCM_dict)
+		self.__dict__.update(values)
 
 		if z in self.emul_zs:
-			theta = self.make_theta(z)
-			emu0  = self.emulators[self.emul_zs==z][0]
-			ps = ps_suppression_8param(theta, emu0, return_std=return_std)
-			if return_std: return ps[0], self.ks0, ps[1]
-			else: return ps, self.ks0
-		else:
-			i0, i1 = nearest_element_idx(self.emul_zs, z)
-			theta0 = self.make_theta(self.emul_zs[i0]) 
-			emu0   = self.emulators[i0]
-			theta1 = self.make_theta(self.emul_zs[i1]) 
-			emu1   = self.emulators[i1]
-			ps0 = ps_suppression_8param(theta0, emu0, return_std=return_std)
-			ps1 = ps_suppression_8param(theta1, emu1, return_std=return_std)
-			if return_std: return ps0[0] + (ps1[0]-ps0[0])*(z-self.emul_zs[i0])/(self.emul_zs[i1]-self.emul_zs[i0]), self.ks0, ps0[1] + (ps1[1]-ps0[1])*(z-self.emul_zs[i0])/(self.emul_zs[i1]-self.emul_zs[i0])
-			else: return ps0 + (ps1-ps0)*(z-self.emul_zs[i0])/(self.emul_zs[i1]-self.emul_zs[i0]), self.ks0
+			emu0 = self.emulators[self.emul_zs==z][0]
+			return ps_suppression_8param(self.make_theta(z, values, nus), emu0), self.ks0
+		i0, i1 = nearest_element_idx(self.emul_zs, z)
+		z0, z1 = self.emul_zs[i0], self.emul_zs[i1]
+		ps0 = ps_suppression_8param(self.make_theta(z0, values, nus), self.emulators[i0])
+		ps1 = ps_suppression_8param(self.make_theta(z1, values, nus), self.emulators[i1])
+		return ps0 + (ps1-ps0)*(z-z0)/(z1-z0), self.ks0
 
 
 class BCM_7param(use_emul):
-	def __init__(self, emul_names=None, Ob=0.0463, Om=0.2793, verbose=True, 
+	"""Seven-parameter BCemu2021 model: log10Mc, mu, thej, gamma, delta, eta, deta.
+
+	Parameters
+	----------
+	emul_names : dict, optional
+		``{z: path}`` of the emulator files (``.npz``, or legacy smt ``.pkl``).
+	Ob, Om : float
+		Cosmic baryon and matter density, setting ``fb = Ob/Om``.
+	verbose : bool
+	below_kmin, above_kmax : 'extrapolate', float or callable
+		Suppression below / above the trained k range (spline extrapolation by default).
+	above_zmax : 'extrapolate' or 'zmax'
+		Suppression above z = 2: linear extrapolation, or held at its z = 2 value.
+	"""
+
+	#: Parameters fixed by this model, and their values.
+	fixed_params = {}
+
+	def __init__(self, emul_names=None, Ob=0.0463, Om=0.2793, verbose=True,
 	      				below_kmin='extrapolate', above_kmax='extrapolate',
 						above_zmax='extrapolate'):
 		super().__init__(emul_names=emul_names, Ob=Ob, Om=Om, verbose=verbose)
@@ -246,130 +317,92 @@ class BCM_7param(use_emul):
 		self.above_kmax = above_kmax
 		self.above_zmax = above_zmax
 
+	@property
+	def free_params(self):
+		return tuple(p for p in PARAM_NAMES if p not in self.fixed_params)
+
 	def print_param_names(self):
 		print('\nBaryonification parameters:')
 		print('--------------------------')
-		print('log10Mc, mu, thej, gamma, delta, eta, deta\n')
+		print(', '.join(self.free_params) + '\n')
 		print('Redshift evolution parameters:')
 		print('-----------------------------')
-		print('nu_Mc, nu_mu, nu_thej, nu_gamma, nu_delta, nu_eta, nu_deta\n')
-	
+		print(', '.join(NU_NAMES[p] for p in self.free_params) + '\n')
+
+	def _model_params(self, BCM_params):
+		"""Fix the parameters this model does not vary, and their redshift evolution."""
+		params = dict(BCM_params)
+		for p, value in self.fixed_params.items():
+			nu = NU_NAMES[p]
+			if params.get(nu, 0) != 0 or getattr(self, nu, 0) != 0:
+				raise ValueError(
+					f"{type(self).__name__} fixes '{p}' = {value}, so it has no redshift evolution: "
+					f"'{nu}' must be 0 (got {params.get(nu, getattr(self, nu, 0))}). "
+					f"Free parameters: {', '.join(self.free_params)}.")
+			params[p] = value
+			params[nu] = 0.0
+		return params
+
+	def _message(self, text):
+		if self.verbose: print(text)
+
 	def get_boost(self, z, BCM_params, k_eval, fb=None):
+		"""Baryonic suppression ``P_hydro/P_DMO`` at redshift ``z`` and ``k_eval`` (h/Mpc)."""
 		if fb is not None: self.fb = fb
-		if z in [0,0.5,1,1.5,2]:
-			pp, kk = self.run(BCM_params, z=z)
+		k_eval = np.asarray(k_eval, dtype=float)
+		params = self._model_params(BCM_params)
+		if z in Z_TRAINED:
+			pp, kk = self.run(params, z=z)
 		else:
-			p0p0, kk = self.run(BCM_params, z=0)
-			p0p5, kk = self.run(BCM_params, z=0.5)
-			p1p0, kk = self.run(BCM_params, z=1)
-			p1p5, kk = self.run(BCM_params, z=1.5)
-			p2p0, kk = self.run(BCM_params, z=2)
-			P = np.array([p0p0,p0p5,p1p0,p1p5,p2p0])
-			pp = np.array([splev(z,splrep([0,0.5,1,1.5,2], P[:,ii], s=0, k=1)) 
-									for ii,ki in enumerate(kk)])
-			if z>2:
-				if str(self.above_zmax).lower()=='zmax':
-					print('Redshift z>2 is outside the training set and therefore set to suppressions at z=2.')
-					pp = p2p0
-				else:
-					print('Redshift z>2 is outside the training set and therefore extrapolated.')
-
-		pp_tck = splrep(kk, pp, k=3)
-		p_eval = splev(k_eval, pp_tck, ext=0)
-		if k_eval.min()<self.ks0.min():
-			if str(self.below_kmin).lower()=='extrapolate':
-				print('Suppressions modelled at k<{:.3f} h/Mpc are outside the training set and therefore extrapolated.'.format(self.ks0.min()))
+			P = np.array([self.run(params, z=zi)[0] for zi in Z_TRAINED])
+			kk = self.ks0
+			if z > 2 and str(self.above_zmax).lower() == 'zmax':
+				self._message('Redshift z>2 is outside the training set and therefore set to suppressions at z=2.')
+				pp = P[-1]
 			else:
-				print('Suppressions modelled at k<{:.3f} h/Mpc are outside the training set.'.format(self.ks0.min()))
-				try: p_eval[k_eval<self.ks0.min()] = self.below_kmin(k_eval[k_eval<self.ks0.min()])
-				except: p_eval[k_eval<self.ks0.min()] = self.below_kmin 
-		if k_eval.max()>self.ks0.max():
-			if str(self.above_kmax).lower()=='extrapolate':
-				print('Suppressions modelled at k>{:.3f} h/Mpc are outside the training set and therefore extrapolated.'.format(self.ks0.max()))
+				if z > 2: self._message('Redshift z>2 is outside the training set and therefore extrapolated.')
+				pp = np.array([splev(z, splrep(Z_TRAINED, P[:,ii], s=0, k=1)) for ii in range(len(kk))])
+
+		pp_tck = splrep(kk, pp, k=3)
+		p_eval = np.atleast_1d(splev(k_eval, pp_tck, ext=0))
+		for side, mask, rule, kb in (('below', k_eval < self.ks0.min(), self.below_kmin, self.ks0.min()),
+									 ('above', k_eval > self.ks0.max(), self.above_kmax, self.ks0.max())):
+			if not np.any(mask): continue
+			sign = '<' if side == 'below' else '>'
+			if str(rule).lower() == 'extrapolate':
+				self._message(f'Suppressions modelled at k{sign}{kb:.3f} h/Mpc are outside the training set and therefore extrapolated.')
 			else:
-				print('Suppressions modelled at k>{:.3f} h/Mpc are outside the training set.'.format(self.ks0.max()))
-				try: p_eval[k_eval>self.ks0.max()] = self.above_kmax(k_eval[k_eval>self.ks0.max()])
-				except: p_eval[k_eval>self.ks0.max()] = self.above_kmax 
-		return p_eval
+				self._message(f'Suppressions modelled at k{sign}{kb:.3f} h/Mpc are outside the training set.')
+				p_eval[mask] = rule(k_eval[mask]) if callable(rule) else rule
+		return p_eval.reshape(np.shape(k_eval))
 
 
-class BCM_3param(use_emul):
-	def __init__(self, emul_names=None, Ob=0.0463, Om=0.2793, verbose=True, 
-	      				below_kmin='extrapolate', above_kmax='extrapolate',
-						above_zmax='extrapolate'):
-		super().__init__(emul_names=emul_names, Ob=Ob, Om=Om, verbose=verbose)
-		self.below_kmin = below_kmin
-		self.above_kmax = above_kmax
-		self.above_zmax = above_zmax
+class BCM_3param(BCM_7param):
+	"""Three-parameter BCemu2021 model: log10Mc, thej, deta.
 
-	def print_param_names(self):
-		print('\nBaryonification parameters:')
-		print('--------------------------')
-		print('log10Mc, thej, deta\n')
-		print('Redshift evolution parameters:')
-		print('-----------------------------')
-		print('nu_Mc, nu_thej, nu_deta\n')
-	
-	def get_boost(self, z, BCM_params, k_eval, fb=None):
-		BCM_params['delta'] = 7.0
-		BCM_params['eta']   = 0.2
-		BCM_params['mu']    = 1.0
-		BCM_params['gamma'] = 2.5
-		if k_eval.min()<self.ks0.min():
-			print('k values below {:.3f} h/Mpc are errornous.'.format(self.ks0.min()))
-		if k_eval.max()>self.ks0.max():
-			print('k values above {:.3f} h/Mpc are errornous.'.format(self.ks0.max()))
-		if fb is not None: self.fb = fb
-		pp, kk = self.run(BCM_params, z=z)
-		pp_tck = splrep(kk, pp, k=3)
-		return splev(k_eval, pp_tck, ext=0)
-	
+	``mu, gamma, delta, eta`` are fixed (1.0, 2.5, 7.0, 0.2) and do not evolve
+	with redshift: a non-zero ``nu_mu, nu_gamma, nu_delta, nu_eta`` raises ``ValueError``.
+	"""
+	fixed_params = {'mu': 1.0, 'gamma': 2.5, 'delta': 7.0, 'eta': 0.2}
 
-class BCM_1param(use_emul):
-	def __init__(self, emul_names=None, Ob=0.0463, Om=0.2793, verbose=True, 
-	      				below_kmin='extrapolate', above_kmax='extrapolate',
-						above_zmax='extrapolate'):
-		super().__init__(emul_names=emul_names, Ob=Ob, Om=Om, verbose=verbose)
-		self.below_kmin = below_kmin
-		self.above_kmax = above_kmax
-		self.above_zmax = above_zmax
 
-	def print_param_names(self):
-		print('\nBaryonification parameters:')
-		print('--------------------------')
-		print('log10Mc\n')
-		print('Redshift evolution parameters:')
-		print('-----------------------------')
-		print('nu_Mc\n')
-	
-	def get_boost(self, z, BCM_params, k_eval, fb=None):
-		BCM_params['delta'] = 7.0
-		BCM_params['eta']   = 0.2
-		BCM_params['mu']    = 1.0
-		BCM_params['gamma'] = 2.5
-		BCM_params['thej']  = 3.5
-		BCM_params['deta']  = 0.2
-		if k_eval.min()<self.ks0.min():
-			print('k values below {:.3f} h/Mpc are errornous.'.format(self.ks0.min()))
-		if k_eval.max()>self.ks0.max():
-			print('k values above {:.3f} h/Mpc are errornous.'.format(self.ks0.max()))
-		if fb is not None: self.fb = fb
-		pp, kk = self.run(BCM_params, z=z)
-		pp_tck = splrep(kk, pp, k=3)
-		return splev(k_eval, pp_tck, ext=0)
-	
-	
+class BCM_1param(BCM_7param):
+	"""One-parameter BCemu2021 model: log10Mc.
+
+	``mu, thej, gamma, delta, eta, deta`` are fixed (1.0, 3.5, 2.5, 7.0, 0.2,
+	0.2) and do not evolve with redshift: a non-zero ``nu_*`` for them raises ``ValueError``.
+	"""
+	fixed_params = {'mu': 1.0, 'thej': 3.5, 'gamma': 2.5, 'delta': 7.0, 'eta': 0.2, 'deta': 0.2}
+
+
 def get_boost_BCM_7param(z, BCM_params, k_eval, Ob=0.0463, Om=0.2793, verbose=True):
 	bfcemu = BCM_7param(Ob=Ob, Om=Om, verbose=verbose)
 	return bfcemu.get_boost(z, BCM_params, k_eval)
 
+
 def get_boost_BCM_3param(z, BCM_params, k_eval, Ob=0.0463, Om=0.2793, verbose=True):
-	if 'delta' in BCM_params.keys() or 'eta' in BCM_params.keys() or 'mu' in BCM_params.keys() or 'gamma' in BCM_params.keys():
+	if any(p in BCM_params for p in BCM_3param.fixed_params):
 		print('3 parameter BCM model')
 		print('delta, mu, gamma, eta = 7.0, 1.0, 2.5, 0.2')
-	BCM_params['delta'] = 7.0
-	BCM_params['mu']    = 1.0
-	BCM_params['gamma'] = 2.5
-	BCM_params['eta']   = 0.2
-	bfcemu = BCM_7param(Ob=Ob, Om=Om, verbose=verbose)
+	bfcemu = BCM_3param(Ob=Ob, Om=Om, verbose=verbose)
 	return bfcemu.get_boost(z, BCM_params, k_eval)
