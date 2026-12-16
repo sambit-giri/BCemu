@@ -5,6 +5,6 @@ pandas
 tqdm
 wget
 msgpack
-# optional backends (install as needed):
-# pip install jax flax       # for backend='jax'
-# pip install torch           # for backend='torch'
+# optional differentiable backends of BCemu2025:
+#   pip install "BCemu[jax]"     # backend='jax'   (jax + flax)
+#   pip install "BCemu[torch]"   # backend='torch'

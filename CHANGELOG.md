@@ -12,6 +12,8 @@ BCemu2021 no longer needs `smt` or `pyDOE2`, and works on Python ≥ 3.12 ([#8](
   `emul_names` (needs `pip install BCemu[legacy2021]`, i.e. `smt==1.0.0`); download them with
   `BCemu.download.download_emulators('BCemu2021-smt')`.
 - `scripts/convert_kpls_2021.py` converts the smt pickles to `.npz`.
+- New pip extras for the differentiable BCemu2025 backends: `BCemu[jax]` (jax + flax) and `BCemu[torch]`.
+  CI now also runs the jax and torch backend tests.
 - Runtime requirements trimmed to what the package imports. Removed: `cython`, `astropy`, `scikit-learn`,
   `pytest`, `nose`. Tests: `pip install BCemu[test]`.
 - `BCM_3param` and `BCM_1param` are `BCM_7param` with fixed parameters. They now honour `below_kmin`,

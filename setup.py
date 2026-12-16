@@ -29,6 +29,9 @@ setup(name='BCemu',
       extras_require={
           'spectra': ['camb>=1.6.6'],
           'test': ['pytest'],
+          # differentiable backends of BCemu2025 (backend='jax' / backend='torch')
+          'jax': ['jax', 'flax'],
+          'torch': ['torch'],
           # only to load the original smt pickles of BCemu2021 (comparison tests)
           'legacy2021': ['smt==1.0.0'],
       },

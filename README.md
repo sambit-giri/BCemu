@@ -37,8 +37,8 @@ The core dependencies are installed automatically. Some features require optiona
 
 - **BCemu2025 — differentiable backends** (default is `numpy`, no extra install needed):
   ```
-  pip install jax flax     # for backend='jax'  (CPU/GPU/TPU, differentiable via jax.grad)
-  pip install torch        # for backend='torch' (differentiable via autograd)
+  pip install "BCemu[jax]"     # backend='jax'   (jax + flax; CPU/GPU/TPU, differentiable via jax.grad)
+  pip install "BCemu[torch]"   # backend='torch' (differentiable via autograd)
   ```
 
 - **BCemu2021 emulators** (`BCM_7param` / `BCM_3param` / `BCM_1param`): no extra install needed.
@@ -88,7 +88,7 @@ BibTeX entries:
 
 ### BCemu2025
 
-The 2025 emulator covers 8 BCM parameters, redshifts up to z = 3, and supports differentiable inference. The default backend is `numpy` (no extra packages required). Install `jax`+`flax` or `torch` to use differentiable backends.
+The 2025 emulator covers 8 BCM parameters, redshifts up to z = 3, and supports differentiable inference. The default backend is `numpy` (no extra packages required). Install `BCemu[jax]` (jax + flax) or `BCemu[torch]` to use differentiable backends.
 
 ```python
 import numpy as np
@@ -112,7 +112,7 @@ bcmdict = {
 k, S = bfcemu.get_boost(bcmdict, z=0.5)
 ```
 
-**Differentiable usage** (requires `jax`+`flax`):
+**Differentiable usage** (requires `pip install "BCemu[jax]"`):
 
 ```python
 import jax
